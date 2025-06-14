@@ -37,7 +37,7 @@ describe("Double the value", async () => {
 
         const getLamports = await connection.getMinimumBalanceForRentExemption(4);
 
-        const createDataAccInst = await SystemProgram.createAccount({
+        const createDataAccInst = SystemProgram.createAccount({
             fromPubkey: adminAccount.publicKey,
             newAccountPubkey: dataAccount.publicKey,
             lamports: getLamports,
