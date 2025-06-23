@@ -14,12 +14,6 @@ use solana_program::{
 
 const SEED_PREFIX: &[u8] = b"client";
 
-#[inline]
-fn pda_seeds<'a>(user: &'a Pubkey, bump: u8) -> [&'a [u8]; 3] {
-    [SEED_PREFIX, user.as_ref(), &[bump]]
-}
-
-
 #[derive(BorshDeserialize, BorshSerialize, Debug, Default)]
 pub struct PDAInfo {
     pub amount: u64,
@@ -77,6 +71,12 @@ pub fn process_instruction(
         ContractInstruction::Initialize => {
             msg!("Instruction: Initialize");
 
+            // Check if PDA already exists
+            if pda_acc.data_len() > 0 {
+                msg!("PDA already initialized");
+                return Err(ProgramError::AccountAlreadyInitialized);
+            }
+
             // Create the PDA account, paid by user
             let create_ix = system_instruction::create_account(
                 user_acc.key,          // payer
@@ -85,7 +85,7 @@ pub fn process_instruction(
                 space as u64,
                 program_id,            // owner = THIS program
             );
-
+            let signer_seed = &[SEED_PREFIX, user_acc.key.as_ref(), &[bump]];
             invoke_signed(
                 &create_ix,
                 &[
@@ -93,10 +93,10 @@ pub fn process_instruction(
                     pda_acc.clone(),
                     system_program.clone(),
                 ],
-                &[&pda_seeds(user_acc.key, bump)],
+                &[signer_seed],
             )?;
 
-            let mut state = PDAInfo {
+            let state = PDAInfo {
                 amount: 0,
                 owner:  *user_acc.key,
                 bump,
@@ -109,6 +109,12 @@ pub fn process_instruction(
             msg!("Instruction: Stake {}", amount);
             if amount == 0 {
                 return Err(ProgramError::InvalidInstructionData);
+            }
+
+            // Check if user has enough lamports
+            if **user_acc.lamports.borrow() < amount {
+                msg!("Insufficient lamports to stake");
+                return Err(ProgramError::InsufficientFunds);
             }
 
             // Transfer lamports user -> PDA
@@ -125,6 +131,13 @@ pub fn process_instruction(
             // Update PDA state
             let mut state: PDAInfo =
                 PDAInfo::try_from_slice(&pda_acc.data.borrow())?;
+
+            // Verify ownership
+            if state.owner != *user_acc.key {
+                msg!("PDA owner mismatch");
+                return Err(ProgramError::IllegalOwner);
+            }
+
             state.amount = state
                 .amount
                 .checked_add(amount)
@@ -159,6 +172,7 @@ pub fn process_instruction(
 
             // Transfer lamports PDA -> user (PDA must 'sign')
             let transfer_ix = system_instruction::transfer(pda_acc.key, user_acc.key, to_send);
+            let signer_seed = &[SEED_PREFIX, user_acc.key.as_ref(), &[bump]];
             invoke_signed(
                 &transfer_ix,
                 &[
@@ -166,7 +180,7 @@ pub fn process_instruction(
                     user_acc.clone(),
                     system_program.clone(),
                 ],
-                &[&pda_seeds(user_acc.key, state.bump)],
+                &[signer_seed],
             )?;
 
             // Reset stored amount
